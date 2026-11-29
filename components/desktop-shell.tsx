@@ -1170,7 +1170,8 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
     deltaX: number;
     locked: "x" | "y" | null;
     pointerId: number | null;
-  }>({ startX: 0, startY: 0, deltaX: 0, locked: null, pointerId: null });
+    pageWidth: number;
+  }>({ startX: 0, startY: 0, deltaX: 0, locked: null, pointerId: null, pageWidth: 0 });
   const swipeLayerRef = useRef<HTMLDivElement | null>(null);
 
   // ── Edit mode (long-press drag) ──
@@ -3587,9 +3588,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     s.deltaX = 0;
     s.locked = null;
     s.pointerId = e.pointerId;
+    // Measure once per gesture. Reading layout again after each transform write
+    // forces WebKit to synchronously recalculate the whole widget-heavy desktop.
+    s.pageWidth = getSwipePageWidth();
     // Suppress the settle transition for 1:1 finger tracking while dragging.
     swipeLayerRef.current?.classList.add("phone-swipe-dragging");
-  }, [activeApp, editMode]);
+  }, [activeApp, editMode, getSwipePageWidth]);
 
   // ── 状态栏颜色自适应：检测当前背景亮度 ──
   useEffect(() => {
@@ -3690,7 +3694,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     // Compute the pixel position from the committed page + finger delta, with
     // rubber-banding past the first/last page, then express it as an offset from
     // the current page's base (= the --swipe-drag CSS var).
-    const pageWidth = getSwipePageWidth();
+    const pageWidth = s.pageWidth || getSwipePageWidth();
     const page = currentPageIndexRef.current;
     let translateX = -page * pageWidth + dx;
     const minTranslateX = -Math.max(0, pageCount - 1) * pageWidth;
@@ -3735,7 +3739,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
     const dx = s.deltaX;
     s.deltaX = 0;
-    const pageWidth = getSwipePageWidth();
+    const pageWidth = s.pageWidth || getSwipePageWidth();
+    s.pageWidth = 0;
     const swipeThreshold = Math.max(SWIPE_MIN_THRESHOLD, pageWidth * SWIPE_THRESHOLD_RATIO);
 
     const page = currentPageIndexRef.current;

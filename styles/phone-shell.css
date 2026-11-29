@@ -320,6 +320,11 @@
 .icon-grid {
   flex: 0 0 100%;
   width: 100%;
+  /* Keep each page's widget layout and painting from invalidating its neighbours
+     while the shared swipe track moves. This does not alter sizing or visuals. */
+  contain: layout paint style;
+  -webkit-backface-visibility: hidden;
+  backface-visibility: hidden;
   -webkit-touch-callout: none;
   /* 窄视口（系统显示大小调大，CSS 视口 330~370px）下格子收缩；
      视口 ≥374px 算出值 ≥66 被钳回 66px——正常手机零变化。dock 用同一公式保持上下对齐。 */
