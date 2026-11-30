@@ -6,7 +6,7 @@ plugins {
 // 签名：CI 里通过环境变量注入 keystore（见 android-shell/README.md）；
 // 没有配置时 release 构建产出未签名 APK，debug 构建始终可直接安装测试。
 def ksFile = System.getenv("SHELL_KEYSTORE_FILE")
-def siteUrl = (System.getenv("SHELL_SITE_URL") ?: "https://example.invalid").replaceAll('/+$', '')
+def siteUrl = (System.getenv("SHELL_SITE_URL") ?: "https://doremy-float-phone-chdk.netlify.app").replaceAll('/+$', '')
 
 android {
     namespace 'app.floatphone.shell'
@@ -42,8 +42,9 @@ android {
         // 1.0.28：release 关闭 WebView 调试，并禁用 Android 自动备份，使用应用内显式导出。
         // 1.0.29：AndroidShell / PhoneWidget 使用顶层 nonce 桥，第三方 iframe 无法调用原生能力。
         // 1.0.30：冷启动强制检查线上新版；断网时自动回退到最近成功缓存。
-        versionCode 29
-        versionName "1.0.30"
+        // 1.0.31：固化生产站点地址，避免自动构建写入无效占位地址。
+        versionCode 30
+        versionName "1.0.31"
         buildConfigField "String", "SITE_URL", "\"${siteUrl}\""
     }
 
