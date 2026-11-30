@@ -1191,6 +1191,10 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
+            // A cold launch must fetch the current HTML and hashed assets instead of
+            // reusing WebView's stale HTTP cache. After the first successful page load
+            // onPageFinished restores LOAD_DEFAULT for normal browsing.
+            cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
             mediaPlaybackRequiresUserGesture = false
             // 一起看本地解析服务通常是 http://127.0.0.1:8765；页面是 https，
             // WebView 默认会把这种混合内容拦掉，导致本地解析永远走不到。
@@ -1228,6 +1232,7 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
         // 必须在 loadUrl 之前注册，页面里的 AndroidHarness 才不会丢。
         HarnessAgent.attach(this, webView)
 
+        var startupCacheFallbackAttempted = false
         webView.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 trustedShellUrl = url ?: trustedShellUrl
@@ -1247,6 +1252,9 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
                 if (isTrustedShellOrigin(url)) {
+                    // The fresh startup navigation succeeded. Return to the platform's
+                    // balanced cache policy so in-app navigation remains fast.
+                    view.settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
                     trustedShellUrl = url
                     HarnessAgent.updateUrl(url)
                     HarnessAgent.start(this@MainActivity, view)
@@ -1261,6 +1269,14 @@ private fun deleteCachedSharedVideoInternal(cacheId: String): Boolean {
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
                 super.onReceivedError(view, request, error)
                 if (request.isForMainFrame) {
+                    // Fresh-first startup still works offline: retry once from the last
+                    // successful WebView cache before showing the native recovery screen.
+                    if (!startupCacheFallbackAttempted && isTrustedShellOrigin(request.url.toString())) {
+                        startupCacheFallbackAttempted = true
+                        view.settings.cacheMode = android.webkit.WebSettings.LOAD_CACHE_ELSE_NETWORK
+                        view.loadUrl(request.url.toString())
+                        return
+                    }
                     val description = "网页主文档加载失败：${error.description}（错误码 ${error.errorCode}）"
                     showNativeRecoveryScreen("网页没有加载成功", description)
                 }
