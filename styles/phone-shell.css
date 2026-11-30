@@ -296,22 +296,37 @@
   pointer-events: none;
 }
 
-/* Swipe layer wraps the icon grid to allow drag-to-switch pages */
+/* Native horizontal scrolling keeps page motion on Android WebView's dedicated
+   scroll thread. The previous transform animation fell back to CPU painting. */
 .phone-swipe-layer {
   flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: row;
   width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.phone-swipe-layer::-webkit-scrollbar {
+  display: none;
+}
+
+/* Edit mode keeps the existing pointer-driven track for icon rearranging. */
+.phone-workspace.edit-mode .phone-swipe-layer {
+  overflow: hidden;
+  touch-action: none;
   will-change: transform;
-  /* Single source of truth: --swipe-page (React) = current page; --swipe-drag
-     (set imperatively while the finger is down) = live offset. */
   transform: translate3d(calc(-100% * var(--swipe-page, 0) + var(--swipe-drag, 0px)), 0, 0);
   transition: transform 0.3s cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
 
-/* While dragging we want 1:1 finger tracking, so suppress the settle transition. */
-.phone-swipe-layer.phone-swipe-dragging {
+.phone-workspace.edit-mode .phone-swipe-layer.phone-swipe-dragging {
   transition: none;
 }
 
@@ -320,6 +335,8 @@
 .icon-grid {
   flex: 0 0 100%;
   width: 100%;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
   /* Keep each page's widget layout and painting from invalidating its neighbours
      while the shared swipe track moves. This does not alter sizing or visuals. */
   contain: layout paint style;

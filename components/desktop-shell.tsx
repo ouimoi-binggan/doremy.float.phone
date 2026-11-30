@@ -1,6 +1,7 @@
 "use client";
 
 import { Component, memo, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import { updateStatusBarTone } from "@/lib/bg-tone";
 import { MOBILE_SHELL_MQ } from "@/lib/mobile-shell";
@@ -1175,7 +1176,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
   const swipeLayerRef = useRef<HTMLDivElement | null>(null);
   const swipeDragFrameRef = useRef<number | null>(null);
   const swipeSettleAnimationRef = useRef<Animation | null>(null);
-  const swipePageCommitTimerRef = useRef<number | null>(null);
+  const nativeScrollCommitTimerRef = useRef<number | null>(null);
   const pendingSwipeDragRef = useRef(0);
 
   // ── Edit mode (long-press drag) ──
@@ -3598,10 +3599,50 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     }
     swipeSettleAnimationRef.current?.cancel();
     swipeSettleAnimationRef.current = null;
-    if (swipePageCommitTimerRef.current !== null) {
-      window.clearTimeout(swipePageCommitTimerRef.current);
+    if (nativeScrollCommitTimerRef.current !== null) {
+      window.clearTimeout(nativeScrollCommitTimerRef.current);
     }
   }, []);
+
+  const handleNativePageScroll = useCallback(() => {
+    if (editMode) return;
+    if (nativeScrollCommitTimerRef.current !== null) {
+      window.clearTimeout(nativeScrollCommitTimerRef.current);
+    }
+    nativeScrollCommitTimerRef.current = window.setTimeout(() => {
+      nativeScrollCommitTimerRef.current = null;
+      const layer = swipeLayerRef.current;
+      if (!layer || layer.clientWidth <= 0) return;
+      const nextIndex = Math.min(
+        Math.max(0, pageCount - 1),
+        Math.max(0, Math.round(layer.scrollLeft / layer.clientWidth)),
+      );
+      currentPageIndexRef.current = nextIndex;
+      setCurrentPageIndex(nextIndex);
+    }, 100);
+  }, [editMode, pageCount]);
+
+  const scrollToNativePage = useCallback((pageIndex: number) => {
+    const layer = swipeLayerRef.current;
+    if (!layer || editMode) {
+      setCurrentPageIndex(pageIndex);
+      return;
+    }
+    layer.scrollTo({
+      left: pageIndex * layer.clientWidth,
+      behavior: "smooth",
+    });
+  }, [editMode]);
+
+  useEffect(() => {
+    if (activeApp || editMode) return;
+    const layer = swipeLayerRef.current;
+    if (!layer || layer.clientWidth <= 0) return;
+    const targetLeft = boundedCurrentPageIndex * layer.clientWidth;
+    if (Math.abs(layer.scrollLeft - targetLeft) > 2) {
+      layer.scrollTo({ left: targetLeft, behavior: "auto" });
+    }
+  }, [activeApp, boundedCurrentPageIndex, editMode, pageCount]);
 
   const handleSwipeStart = useCallback((e: React.PointerEvent) => {
     if (activeApp) return;
@@ -3610,13 +3651,10 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     if (editMode) {
       editTapRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
     }
-    // Finish an in-flight settle at its destination. Any expensive React commit
-    // remains postponed until the desktop is idle again.
-    swipeSettleAnimationRef.current?.finish();
-    if (swipePageCommitTimerRef.current !== null) {
-      window.clearTimeout(swipePageCommitTimerRef.current);
-      swipePageCommitTimerRef.current = null;
-    }
+    // Stop a previous settle at its already-committed destination before a new
+    // gesture starts. The next drag then begins from a stable compositor layer.
+    swipeSettleAnimationRef.current?.cancel();
+    swipeSettleAnimationRef.current = null;
 
     // Start swipe tracking (works in both normal and edit mode)
     const s = swipeRef.current;
@@ -3803,22 +3841,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     }
     const toX = -targetPageIndex * pageWidth;
 
-    // Do not update React while pixels are moving. The full desktop render is
-    // deliberately committed only after the settled frame has been stationary.
+    // Commit the destination while CSS transitions are suppressed. WAAPI paints
+    // only the already-cached swipe layer between these two positions, so the
+    // widget-heavy pages do not reflow during the settle.
     flushSwipeDrag(0);
-
-    const commitPageWhenIdle = () => {
-      layer?.style.setProperty("--swipe-page", String(targetPageIndex));
-      currentPageIndexRef.current = targetPageIndex;
-      if (targetPageIndex === page) return;
-      if (swipePageCommitTimerRef.current !== null) {
-        window.clearTimeout(swipePageCommitTimerRef.current);
-      }
-      swipePageCommitTimerRef.current = window.setTimeout(() => {
-        swipePageCommitTimerRef.current = null;
-        setCurrentPageIndex(targetPageIndex);
-      }, 350);
-    };
+    if (targetPageIndex !== page) {
+      flushSync(() => setCurrentPageIndex(targetPageIndex));
+    }
 
     if (layer && typeof layer.animate === "function" && Math.abs(toX - fromX) > 0.5) {
       const animation = layer.animate(
@@ -3832,48 +3861,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
         },
       );
       swipeSettleAnimationRef.current = animation;
-      const perfStart = performance.now();
-      let perfFrames = 0;
-      let perfFrame = 0;
-      const sampleFrame = () => {
-        perfFrames += 1;
-        if (swipeSettleAnimationRef.current === animation) {
-          perfFrame = window.requestAnimationFrame(sampleFrame);
-        }
-      };
-      perfFrame = window.requestAnimationFrame(sampleFrame);
-
       animation.onfinish = () => {
         if (swipeSettleAnimationRef.current !== animation) return;
-        window.cancelAnimationFrame(perfFrame);
-        const elapsed = performance.now() - perfStart;
-        const fps = Math.round((perfFrames * 1000) / Math.max(elapsed, 1));
-        let badge = document.getElementById("swipe-perf-badge");
-        if (!badge) {
-          badge = document.createElement("div");
-          badge.id = "swipe-perf-badge";
-          Object.assign(badge.style, {
-            position: "fixed",
-            top: "12px",
-            right: "12px",
-            zIndex: "2147483647",
-            padding: "7px 10px",
-            borderRadius: "12px",
-            background: "rgba(20, 20, 24, 0.82)",
-            color: "#fff",
-            font: "600 12px/1.2 system-ui, sans-serif",
-            pointerEvents: "none",
-          });
-          document.body.appendChild(badge);
-        }
-        badge.textContent = `滑页诊断：${fps} FPS · ${Math.round(elapsed)} ms`;
-        const previousTimer = Number(badge.dataset.hideTimer || 0);
-        if (previousTimer) window.clearTimeout(previousTimer);
-        badge.dataset.hideTimer = String(window.setTimeout(() => badge?.remove(), 5000));
-
-        commitPageWhenIdle();
         swipeSettleAnimationRef.current = null;
-        animation.cancel();
         layer.classList.remove("phone-swipe-dragging");
       };
       animation.oncancel = () => {
@@ -3882,7 +3872,6 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
         }
       };
     } else {
-      commitPageWhenIdle();
       layer?.classList.remove("phone-swipe-dragging");
     }
   }, [editMode, flushSwipeDrag, getSwipePageWidth, pageCount]);
@@ -4489,13 +4478,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                       : "phone-workspace"
                 }
                 style={{
-                  touchAction: activeApp ? undefined : editMode ? "none" : "pan-y",
+                  touchAction: activeApp ? undefined : editMode ? "none" : undefined,
                   ...(!desktopReady && !activeApp ? { visibility: "hidden" } : {}),
                 }}
-                onPointerDown={handleSwipeStart}
-                onPointerMove={handleSwipeMove}
-                onPointerUp={handleSwipeEnd}
-                onPointerCancel={handleSwipeEnd}
+                onPointerDown={editMode ? handleSwipeStart : undefined}
+                onPointerMove={editMode ? handleSwipeMove : undefined}
+                onPointerUp={editMode ? handleSwipeEnd : undefined}
+                onPointerCancel={editMode ? handleSwipeEnd : undefined}
               >
                 {/* Edit mode Done button */}
                 {editMode && !activeApp && (
@@ -4519,6 +4508,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                       ref={swipeLayerRef}
                       className="phone-swipe-layer"
                       style={{ "--swipe-page": boundedCurrentPageIndex } as CSSProperties}
+                      onScroll={handleNativePageScroll}
                     >
                       {pageKeys.map((pageKey, pageIndex) => {
                         const pageNum = getDesktopPageNumber(pageKey) || pageIndex + 1;
@@ -4712,7 +4702,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                           type="button"
                           className={boundedCurrentPageIndex === pageIndex ? "dot active dot-btn" : "dot dot-btn"}
                           aria-label={`第${pageIndex + 1}页`}
-                          onClick={() => setCurrentPageIndex(pageIndex)}
+                          onClick={() => scrollToNativePage(pageIndex)}
                         />
                       ))}
                     </div>
