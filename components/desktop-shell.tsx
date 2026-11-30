@@ -1,6 +1,7 @@
 "use client";
 
 import { Component, memo, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import { updateStatusBarTone } from "@/lib/bg-tone";
 import { MOBILE_SHELL_MQ } from "@/lib/mobile-shell";
@@ -3730,12 +3731,13 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
   const handleSwipeEnd = useCallback((e: React.PointerEvent) => {
     // Clear long-press
     cancelLongPress();
-    // Pointer is up → never keep the transition suppressed, whatever branch we take.
-    swipeLayerRef.current?.classList.remove("phone-swipe-dragging");
-
+    // Keep the transition suppressed until the committed page and the live drag
+    // offset have been handed over without changing the visible position.
     // ── Edit mode drag end ──
     const drag = editDragRef.current;
     if (drag && drag.pointerId === e.pointerId) {
+      swipeLayerRef.current?.classList.remove("phone-swipe-dragging");
+      flushSwipeDrag(0);
       commitDrop();
       return;
     }
@@ -3748,6 +3750,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
         editTapRef.current = null;
         // Also clean up swipe state
         swipeRef.current.pointerId = null;
+        swipeLayerRef.current?.classList.remove("phone-swipe-dragging");
+        flushSwipeDrag(0);
         return;
       }
       editTapRef.current = null;
@@ -3771,11 +3775,18 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       targetPageIndex = Math.min(Math.max(0, pageCount - 1), Math.max(0, page + (dx < 0 ? 1 : -1)));
     }
 
-    // Re-enable the transition, clear the finger offset, and commit the page.
-    // currentPageIndex is the single source of truth → CSS settles to it, no race.
-    swipeLayerRef.current?.classList.remove("phone-swipe-dragging");
-    flushSwipeDrag(0);
-    if (targetPageIndex !== page) setCurrentPageIndex(targetPageIndex);
+    // Move React's committed base to the target while transitions are still off.
+    // Adjust the live offset at the same time so the pixels stay exactly under the
+    // release position. Only then enable one clean settle animation to offset 0.
+    const handoffDrag = dx + (targetPageIndex - page) * pageWidth;
+    flushSwipeDrag(handoffDrag);
+    if (targetPageIndex !== page) {
+      flushSync(() => setCurrentPageIndex(targetPageIndex));
+    }
+    window.requestAnimationFrame(() => {
+      swipeLayerRef.current?.classList.remove("phone-swipe-dragging");
+      flushSwipeDrag(0);
+    });
   }, [editMode, flushSwipeDrag, getSwipePageWidth, pageCount]);
 
   const handleCloseXiaohongshu = useCallback((isBusy?: boolean) => {
