@@ -3317,9 +3317,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       startDragPending(e.pointerId, e.clientX, e.clientY, itemType, itemId, page, el);
       return;
     }
-    // Prevent native context menu on long-press (e.g. "save image" on widgets with photos)
-    e.preventDefault();
-    // Start long-press timer (don't stopPropagation — swipe should still work)
+    // Start long-press timer without preventing native page scrolling. The desktop
+    // already disables touch callouts in CSS, so preventDefault is unnecessary here.
     cancelLongPress();
     longPressRef.current = {
       timer: setTimeout(() => {
@@ -3327,7 +3326,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
         setEditMode(true);
         try { navigator.vibrate?.(30); } catch {}
         startDragPending(e.pointerId, e.clientX, e.clientY, itemType, itemId, page, el);
-      }, 500),
+      }, itemType === "widget" ? 750 : 500),
       pointerId: e.pointerId,
       startX: e.clientX,
       startY: e.clientY,
@@ -3643,6 +3642,21 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       layer.scrollTo({ left: targetLeft, behavior: "auto" });
     }
   }, [activeApp, boundedCurrentPageIndex, editMode, pageCount]);
+
+  const handleNativeLongPressMove = useCallback((e: React.PointerEvent) => {
+    const lp = longPressRef.current;
+    if (!lp || lp.pointerId !== e.pointerId) return;
+    const dx = e.clientX - lp.startX;
+    const dy = e.clientY - lp.startY;
+    // A tiny movement means the user is scrolling, not asking to edit.
+    const cancelDistance = lp.itemType === "widget" ? 5 : 10;
+    if (dx * dx + dy * dy > cancelDistance * cancelDistance) cancelLongPress();
+  }, []);
+
+  const handleNativeLongPressEnd = useCallback((e: React.PointerEvent) => {
+    const lp = longPressRef.current;
+    if (lp && lp.pointerId === e.pointerId) cancelLongPress();
+  }, []);
 
   const handleSwipeStart = useCallback((e: React.PointerEvent) => {
     if (activeApp) return;
@@ -4482,9 +4496,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                   ...(!desktopReady && !activeApp ? { visibility: "hidden" } : {}),
                 }}
                 onPointerDown={editMode ? handleSwipeStart : undefined}
-                onPointerMove={editMode ? handleSwipeMove : undefined}
-                onPointerUp={editMode ? handleSwipeEnd : undefined}
-                onPointerCancel={editMode ? handleSwipeEnd : undefined}
+                onPointerMove={editMode ? handleSwipeMove : handleNativeLongPressMove}
+                onPointerUp={editMode ? handleSwipeEnd : handleNativeLongPressEnd}
+                onPointerCancel={editMode ? handleSwipeEnd : handleNativeLongPressEnd}
               >
                 {/* Edit mode Done button */}
                 {editMode && !activeApp && (
