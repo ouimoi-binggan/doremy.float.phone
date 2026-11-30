@@ -323,6 +323,11 @@
   /* Keep each page's widget layout and painting from invalidating its neighbours
      while the shared swipe track moves. This does not alter sizing or visuals. */
   contain: layout paint style;
+  isolation: isolate;
+  /* Android WebView otherwise re-rasterizes widget glass while the parent moves.
+     A stable page layer keeps the exact same pixels and lets the compositor slide it. */
+  transform: translate3d(0, 0, 0);
+  will-change: transform;
   -webkit-backface-visibility: hidden;
   backface-visibility: hidden;
   -webkit-touch-callout: none;

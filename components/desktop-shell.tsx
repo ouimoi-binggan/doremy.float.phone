@@ -1173,6 +1173,8 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
     pageWidth: number;
   }>({ startX: 0, startY: 0, deltaX: 0, locked: null, pointerId: null, pageWidth: 0 });
   const swipeLayerRef = useRef<HTMLDivElement | null>(null);
+  const swipeDragFrameRef = useRef<number | null>(null);
+  const pendingSwipeDragRef = useRef(0);
 
   // ── Edit mode (long-press drag) ──
   const [editMode, setEditMode] = useState(false);
@@ -3571,7 +3573,27 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
   // Live finger offset while dragging — a transient CSS var so moving doesn't
   // re-render. Releasing sets it back to 0 and the CSS transition settles the page.
   const setSwipeDrag = useCallback((px: number) => {
+    pendingSwipeDragRef.current = px;
+    if (swipeDragFrameRef.current !== null) return;
+    swipeDragFrameRef.current = window.requestAnimationFrame(() => {
+      swipeDragFrameRef.current = null;
+      swipeLayerRef.current?.style.setProperty("--swipe-drag", `${pendingSwipeDragRef.current}px`);
+    });
+  }, []);
+
+  const flushSwipeDrag = useCallback((px: number) => {
+    pendingSwipeDragRef.current = px;
+    if (swipeDragFrameRef.current !== null) {
+      window.cancelAnimationFrame(swipeDragFrameRef.current);
+      swipeDragFrameRef.current = null;
+    }
     swipeLayerRef.current?.style.setProperty("--swipe-drag", `${px}px`);
+  }, []);
+
+  useEffect(() => () => {
+    if (swipeDragFrameRef.current !== null) {
+      window.cancelAnimationFrame(swipeDragFrameRef.current);
+    }
   }, []);
 
   const handleSwipeStart = useCallback((e: React.PointerEvent) => {
@@ -3752,9 +3774,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     // Re-enable the transition, clear the finger offset, and commit the page.
     // currentPageIndex is the single source of truth → CSS settles to it, no race.
     swipeLayerRef.current?.classList.remove("phone-swipe-dragging");
-    setSwipeDrag(0);
+    flushSwipeDrag(0);
     if (targetPageIndex !== page) setCurrentPageIndex(targetPageIndex);
-  }, [editMode, getSwipePageWidth, pageCount, setSwipeDrag]);
+  }, [editMode, flushSwipeDrag, getSwipePageWidth, pageCount]);
 
   const handleCloseXiaohongshu = useCallback((isBusy?: boolean) => {
     const shouldKeepMounted = isBusy ?? xiaohongshuBusy;
