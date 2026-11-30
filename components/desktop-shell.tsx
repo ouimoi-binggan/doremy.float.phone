@@ -1175,6 +1175,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
   }>({ startX: 0, startY: 0, deltaX: 0, locked: null, pointerId: null, pageWidth: 0 });
   const swipeLayerRef = useRef<HTMLDivElement | null>(null);
   const swipeDragFrameRef = useRef<number | null>(null);
+  const swipeSettleAnimationRef = useRef<Animation | null>(null);
   const pendingSwipeDragRef = useRef(0);
 
   // ── Edit mode (long-press drag) ──
@@ -3595,6 +3596,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     if (swipeDragFrameRef.current !== null) {
       window.cancelAnimationFrame(swipeDragFrameRef.current);
     }
+    swipeSettleAnimationRef.current?.cancel();
+    swipeSettleAnimationRef.current = null;
   }, []);
 
   const handleSwipeStart = useCallback((e: React.PointerEvent) => {
@@ -3604,6 +3607,11 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     if (editMode) {
       editTapRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
     }
+    // Stop a previous settle at its already-committed destination before a new
+    // gesture starts. The next drag then begins from a stable compositor layer.
+    swipeSettleAnimationRef.current?.cancel();
+    swipeSettleAnimationRef.current = null;
+
     // Start swipe tracking (works in both normal and edit mode)
     const s = swipeRef.current;
     s.startX = e.clientX;
@@ -3775,18 +3783,53 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       targetPageIndex = Math.min(Math.max(0, pageCount - 1), Math.max(0, page + (dx < 0 ? 1 : -1)));
     }
 
-    // Move React's committed base to the target while transitions are still off.
-    // Adjust the live offset at the same time so the pixels stay exactly under the
-    // release position. Only then enable one clean settle animation to offset 0.
-    const handoffDrag = dx + (targetPageIndex - page) * pageWidth;
-    flushSwipeDrag(handoffDrag);
+    const layer = swipeLayerRef.current;
+    let fromX = -page * pageWidth + dx;
+    if (layer) {
+      const transform = window.getComputedStyle(layer).transform;
+      if (transform && transform !== "none") {
+        try {
+          fromX = new DOMMatrixReadOnly(transform).m41;
+        } catch {
+          // Keep the geometry fallback for older WebViews.
+        }
+      }
+    }
+    const toX = -targetPageIndex * pageWidth;
+
+    // Commit the destination while CSS transitions are suppressed. WAAPI paints
+    // only the already-cached swipe layer between these two positions, so the
+    // widget-heavy pages do not reflow during the settle.
+    flushSwipeDrag(0);
     if (targetPageIndex !== page) {
       flushSync(() => setCurrentPageIndex(targetPageIndex));
     }
-    window.requestAnimationFrame(() => {
-      swipeLayerRef.current?.classList.remove("phone-swipe-dragging");
-      flushSwipeDrag(0);
-    });
+
+    if (layer && typeof layer.animate === "function" && Math.abs(toX - fromX) > 0.5) {
+      const animation = layer.animate(
+        [
+          { transform: `translate3d(${fromX}px, 0, 0)` },
+          { transform: `translate3d(${toX}px, 0, 0)` },
+        ],
+        {
+          duration: 220,
+          easing: "cubic-bezier(0.25, 0.46, 0.45, 0.94)",
+        },
+      );
+      swipeSettleAnimationRef.current = animation;
+      animation.onfinish = () => {
+        if (swipeSettleAnimationRef.current !== animation) return;
+        swipeSettleAnimationRef.current = null;
+        layer.classList.remove("phone-swipe-dragging");
+      };
+      animation.oncancel = () => {
+        if (swipeSettleAnimationRef.current === animation) {
+          swipeSettleAnimationRef.current = null;
+        }
+      };
+    } else {
+      layer?.classList.remove("phone-swipe-dragging");
+    }
   }, [editMode, flushSwipeDrag, getSwipePageWidth, pageCount]);
 
   const handleCloseXiaohongshu = useCallback((isBusy?: boolean) => {
