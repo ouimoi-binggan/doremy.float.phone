@@ -3607,10 +3607,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     if (editMode) {
       editTapRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY };
     }
-    // Stop a previous settle at its already-committed destination before a new
-    // gesture starts. The next drag then begins from a stable compositor layer.
-    swipeSettleAnimationRef.current?.cancel();
-    swipeSettleAnimationRef.current = null;
+    // If a previous settle is still running, finish it first so its destination
+    // is committed before this new gesture starts.
+    swipeSettleAnimationRef.current?.finish();
 
     // Start swipe tracking (works in both normal and edit mode)
     const s = swipeRef.current;
@@ -3797,13 +3796,11 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     }
     const toX = -targetPageIndex * pageWidth;
 
-    // Commit the destination while CSS transitions are suppressed. WAAPI paints
-    // only the already-cached swipe layer between these two positions, so the
-    // widget-heavy pages do not reflow during the settle.
+    // Start moving immediately. Committing the React page before this animation
+    // used to block pointer-up on a full desktop render, which looked like a hitch.
+    // Keep the old base underneath the WAAPI snapshot, then commit only after the
+    // pixels have reached their destination.
     flushSwipeDrag(0);
-    if (targetPageIndex !== page) {
-      flushSync(() => setCurrentPageIndex(targetPageIndex));
-    }
 
     if (layer && typeof layer.animate === "function" && Math.abs(toX - fromX) > 0.5) {
       const animation = layer.animate(
@@ -3814,12 +3811,18 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
         {
           duration: 220,
           easing: "cubic-bezier(0.25, 0.46, 0.45, 0.94)",
+          fill: "forwards",
         },
       );
       swipeSettleAnimationRef.current = animation;
       animation.onfinish = () => {
         if (swipeSettleAnimationRef.current !== animation) return;
+        if (targetPageIndex !== page) {
+          flushSync(() => setCurrentPageIndex(targetPageIndex));
+        }
+        flushSwipeDrag(0);
         swipeSettleAnimationRef.current = null;
+        animation.cancel();
         layer.classList.remove("phone-swipe-dragging");
       };
       animation.oncancel = () => {
@@ -3828,6 +3831,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
         }
       };
     } else {
+      if (targetPageIndex !== page) {
+        flushSync(() => setCurrentPageIndex(targetPageIndex));
+      }
       layer?.classList.remove("phone-swipe-dragging");
     }
   }, [editMode, flushSwipeDrag, getSwipePageWidth, pageCount]);
